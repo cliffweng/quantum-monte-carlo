@@ -45,12 +45,13 @@ def quantum_option_price(
     num_uncertainty_qubits: int = 3,
     epsilon: float = 0.01,
     alpha: float = 0.05,
+    option_type: str = "call",
 ) -> QAEResult:
     """
-    Price a European call option via Iterative Quantum Amplitude Estimation.
+    Price a European call or put via Iterative Quantum Amplitude Estimation.
 
-    Uses qiskit-finance's LogNormalDistribution + EuropeanCallPricingObjective
-    loaded into Qiskit Aer statevector simulator.
+    Call: uses LogNormalDistribution + EuropeanCallPricingObjective directly.
+    Put:  prices the call via QAE, then applies put-call parity (P = C − S₀ + K·e^{−rT}).
     """
     ok, err = _check_imports()
     if not ok:
@@ -117,8 +118,17 @@ def quantum_option_price(
         # Discount to present value
         discount = np.exp(-r * T)
         ci_raw = result.confidence_interval_processed
-        price = result.estimation_processed * discount
-        conf_int = (ci_raw[0] * discount, ci_raw[1] * discount)
+        call_price = result.estimation_processed * discount
+        call_ci = (ci_raw[0] * discount, ci_raw[1] * discount)
+
+        if option_type == "put":
+            # Put-call parity: P = C - S₀ + K·e^{-rT}  (exact for European options)
+            parity_adj = -S0 + K * discount
+            price = call_price + parity_adj
+            conf_int = (call_ci[0] + parity_adj, call_ci[1] + parity_adj)
+        else:
+            price = call_price
+            conf_int = call_ci
 
         # Circuit info
         depth = full_circuit.depth()
@@ -354,9 +364,10 @@ def quantum_american_put_price(
     num_uncertainty_qubits: int = 3,
     epsilon: float = 0.05,
     alpha: float = 0.05,
+    option_type: str = "put",
 ) -> QAmericanResult:
     """
-    American put via quantum-assisted backward induction (Bermuda approximation).
+    American put or call via quantum-assisted backward induction (Bermuda approximation).
 
     At each of the n_steps exercise dates, QAE estimates
         E[V_{t+dt}(S_{t+dt}) | S_t = s_i]
@@ -386,7 +397,12 @@ def quantum_american_put_price(
         high_g = np.exp(mu_T + 3 * sigma_T)
         prices = np.linspace(low_g, high_g, N)
 
-        V = np.maximum(K - prices, 0.0)  # value at expiry
+        is_put = option_type == "put"
+
+        def _payoff(s):
+            return np.maximum(K - s, 0.0) if is_put else np.maximum(s - K, 0.0)
+
+        V = _payoff(prices)  # value at expiry
 
         exercise_boundary = []
         total_oracle_queries = 0
@@ -406,7 +422,9 @@ def quantum_american_put_price(
 
                 # Interpolate V onto the one-step-ahead grid
                 grid_i = np.linspace(low_i, high_i, N)
-                V_i = np.interp(grid_i, prices, V, left=float(V[0]), right=0.0)
+                left_val = float(V[0]) if is_put else 0.0
+                right_val = 0.0 if is_put else float(V[-1])
+                V_i = np.interp(grid_i, prices, V, left=left_val, right=right_val)
 
                 qr = _qae_expectation(
                     mu=mu_i, sigma_sq=sigma_sq_i,
@@ -421,13 +439,14 @@ def quantum_american_put_price(
                     first_depth = qr.circuit_depth
                     first_qubits = qr.circuit_qubits
 
-            exercise = np.maximum(K - prices, 0.0)
+            exercise = _payoff(prices)
             V = np.where(exercise > V_cont, exercise, V_cont)
 
-            itm = prices < K
+            itm = (prices < K) if is_put else (prices > K)
             ex_flag = (exercise > V_cont) & itm
             if np.any(ex_flag):
-                exercise_boundary.append((t, float(prices[ex_flag].max())))
+                boundary_s = float(prices[ex_flag].max() if is_put else prices[ex_flag].min())
+                exercise_boundary.append((t, boundary_s))
 
         # One final QAE from the known S0 to get t=0 price
         mu_0 = np.log(S0) + (r - 0.5 * sigma ** 2) * dt
@@ -436,7 +455,9 @@ def quantum_american_put_price(
         low_0 = np.exp(mu_0 - 3 * sig_0)
         high_0 = np.exp(mu_0 + 3 * sig_0)
         grid_0 = np.linspace(low_0, high_0, N)
-        V_0 = np.interp(grid_0, prices, V, left=float(V[0]), right=0.0)
+        left_val_0 = float(V[0]) if is_put else 0.0
+        right_val_0 = 0.0 if is_put else float(V[-1])
+        V_0 = np.interp(grid_0, prices, V, left=left_val_0, right=right_val_0)
 
         qr0 = _qae_expectation(
             mu=mu_0, sigma_sq=sig_sq_0,
@@ -446,7 +467,8 @@ def quantum_american_put_price(
             epsilon=epsilon, alpha=alpha,
         )
         cont_at_0 = qr0.estimation * np.exp(-r * dt)
-        price = float(max(K - S0, 0.0, cont_at_0))
+        intrinsic_at_0 = float(_payoff(np.array([S0]))[0])
+        price = float(max(intrinsic_at_0, cont_at_0))
         total_oracle_queries += qr0.num_oracle_queries
 
         half_ci = epsilon * K * 0.5

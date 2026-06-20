@@ -24,17 +24,25 @@ def pi_convergence(max_samples: int = 10_000, steps: int = 60, seed: int = 42):
     return ns, estimates
 
 
-def price_european_call_mc(S0: float, K: float, r: float, sigma: float, T: float,
-                            n_paths: int, seed: int = 42):
-    """Price a European call using Monte Carlo under GBM."""
+def price_european_mc(
+    S0: float, K: float, r: float, sigma: float, T: float,
+    n_paths: int, option_type: str = "call", seed: int = 42,
+):
+    """Price a European call or put using Monte Carlo under GBM."""
     rng = np.random.default_rng(seed)
     Z = rng.standard_normal(n_paths)
     ST = S0 * np.exp((r - 0.5 * sigma**2) * T + sigma * np.sqrt(T) * Z)
-    payoffs = np.maximum(ST - K, 0.0)
+    payoffs = np.maximum(ST - K, 0.0) if option_type == "call" else np.maximum(K - ST, 0.0)
     discount = np.exp(-r * T)
     price = discount * np.mean(payoffs)
     std_err = discount * np.std(payoffs, ddof=1) / np.sqrt(n_paths)
     return price, std_err, ST, payoffs
+
+
+def price_european_call_mc(S0: float, K: float, r: float, sigma: float, T: float,
+                            n_paths: int, seed: int = 42):
+    """Price a European call using Monte Carlo under GBM."""
+    return price_european_mc(S0, K, r, sigma, T, n_paths, option_type="call", seed=seed)
 
 
 def simulate_gbm_paths(S0: float, r: float, sigma: float, T: float,
@@ -61,41 +69,40 @@ def black_scholes_put(S0: float, K: float, r: float, sigma: float, T: float) -> 
     return K * np.exp(-r * T) * norm.cdf(-d2) - S0 * norm.cdf(-d1)
 
 
-def price_american_put_lsm(
+def price_american_lsm(
     S0: float, K: float, r: float, sigma: float, T: float,
-    n_paths: int, n_steps: int = 50, seed: int = 42,
+    n_paths: int, n_steps: int = 50, option_type: str = "put", seed: int = 42,
 ):
     """
-    Longstaff-Schwartz LSM for American put option.
+    Longstaff-Schwartz LSM for American call or put.
 
-    Returns (price, std_err, paths, exercise_step) where
-    exercise_step[i] is the time-step index at which path i exercises
-    (n_steps means held to expiry with zero/positive payoff at maturity).
+    Returns (price, std_err, paths, exercise_step) where exercise_step[i] is the
+    time-step index at which path i exercises (n_steps = held to expiry).
     """
     dt = T / n_steps
     df = np.exp(-r * dt)
+    is_put = option_type == "put"
 
     paths = simulate_gbm_paths(S0, r, sigma, T, n_paths=n_paths, n_steps=n_steps, seed=seed)
 
-    cashflow = np.maximum(K - paths[:, -1], 0.0)
+    cashflow = (np.maximum(K - paths[:, -1], 0.0) if is_put
+                else np.maximum(paths[:, -1] - K, 0.0))
     exercise_step = np.full(n_paths, n_steps, dtype=int)
 
     for t in range(n_steps - 1, 0, -1):
         S_t = paths[:, t]
-        itm = np.where(S_t < K)[0]
+        itm = np.where(S_t < K)[0] if is_put else np.where(S_t > K)[0]
         if len(itm) < 5:
             continue
 
         S_itm = S_t[itm]
-        # Discount stored cashflows from their exercise time back to t
         disc_cf = cashflow[itm] * df ** (exercise_step[itm] - t)
 
-        # Basis: [1, S, S²] — Longstaff-Schwartz polynomial regression
         X = np.column_stack([np.ones_like(S_itm), S_itm, S_itm ** 2])
         coeffs, _, _, _ = np.linalg.lstsq(X, disc_cf, rcond=None)
         continuation = X @ coeffs
 
-        exercise_val = K - S_itm
+        exercise_val = (K - S_itm) if is_put else (S_itm - K)
         exercise_now = exercise_val > np.maximum(continuation, 0.0)
 
         idx_ex = itm[exercise_now]
@@ -106,3 +113,11 @@ def price_american_put_lsm(
     price = float(np.mean(discounted))
     std_err = float(np.std(discounted, ddof=1) / np.sqrt(n_paths))
     return price, std_err, paths, exercise_step
+
+
+def price_american_put_lsm(
+    S0: float, K: float, r: float, sigma: float, T: float,
+    n_paths: int, n_steps: int = 50, seed: int = 42,
+):
+    """Backward-compat wrapper — use price_american_lsm with option_type='put'."""
+    return price_american_lsm(S0, K, r, sigma, T, n_paths, n_steps, option_type="put", seed=seed)

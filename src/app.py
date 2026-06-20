@@ -17,9 +17,11 @@ from classical_mc import (
     estimate_pi,
     pi_convergence,
     price_european_call_mc,
+    price_european_mc,
     simulate_gbm_paths,
     black_scholes_call,
     black_scholes_put,
+    price_american_lsm,
     price_american_put_lsm,
 )
 from quantum_mc import (
@@ -301,39 +303,44 @@ but increase circuit depth.
 # PAGE 3 — Classical MC Option Pricing
 # ═══════════════════════════════════════════════════════════════════════════════
 elif page == "📈 Classical MC — Option Pricing":
-    st.title("Classical Monte Carlo: European Call Option")
-
-    st.markdown("""
-Price a European call using **Geometric Brownian Motion** (GBM) simulation.
-
-$$S_T = S_0 \\exp\\!\\left[(r - \\tfrac{\\sigma^2}{2})T + \\sigma\\sqrt{T}\\,Z\\right], \\quad Z \\sim \\mathcal{N}(0,1)$$
-
-$$C_0 = e^{-rT}\\, \\mathbb{E}[\\max(S_T - K,\\, 0)]$$
-""")
-
     with st.sidebar:
         st.subheader("Option Parameters")
-        S0    = st.slider("Spot price S₀",     50.0, 200.0, 100.0, 1.0)
-        K     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0)
-        r     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05, 0.005, format="%.3f")
-        sigma = st.slider("Volatility σ",      0.05, 0.80,  0.20, 0.01,  format="%.2f")
-        T     = st.slider("Expiry T (years)",  0.1,  3.0,   1.0,  0.1)
+        eu_opt_type = st.radio("Option type", ["Call", "Put"], horizontal=True, key="eu_ot")
+        S0    = st.slider("Spot price S₀",     50.0, 200.0, 100.0, 1.0,   key="eu_s0")
+        K     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="eu_k")
+        r     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05, 0.005,  format="%.3f", key="eu_r")
+        sigma = st.slider("Volatility σ",      0.05, 0.80,  0.20, 0.01,   format="%.2f", key="eu_sig")
+        T     = st.slider("Expiry T (years)",  0.1,  3.0,   1.0,  0.1,    key="eu_T")
         n_paths = st.select_slider(
-            "MC paths", options=[1_000, 5_000, 10_000, 50_000, 100_000], value=10_000
+            "MC paths", options=[1_000, 5_000, 10_000, 50_000, 100_000], value=10_000, key="eu_np"
         )
 
+    _ot = eu_opt_type.lower()
+    _payoff_formula = (r"$$C_0 = e^{-rT}\,\mathbb{E}[\max(S_T - K,\,0)]$$"
+                       if _ot == "call" else
+                       r"$$P_0 = e^{-rT}\,\mathbb{E}[\max(K - S_T,\,0)]$$")
+
+    st.title(f"Classical Monte Carlo: European {eu_opt_type} Option")
+    st.markdown(f"""
+Price a European {_ot} using **Geometric Brownian Motion** (GBM) simulation.
+
+$$S_T = S_0 \\exp\\!\\left[(r - \\tfrac{{\\sigma^2}}{{2}})T + \\sigma\\sqrt{{T}}\\,Z\\right], \\quad Z \\sim \\mathcal{{N}}(0,1)$$
+
+{_payoff_formula}
+""")
+
     @st.cache_data
-    def _run_mc(S0, K, r, sigma, T, n_paths):
-        price, se, ST, payoffs = price_european_call_mc(S0, K, r, sigma, T, n_paths)
-        bs = black_scholes_call(S0, K, r, sigma, T)
+    def _run_mc(S0, K, r, sigma, T, n_paths, ot):
+        price, se, ST, payoffs = price_european_mc(S0, K, r, sigma, T, n_paths, option_type=ot)
+        bs = black_scholes_call(S0, K, r, sigma, T) if ot == "call" else black_scholes_put(S0, K, r, sigma, T)
         paths = simulate_gbm_paths(S0, r, sigma, T, n_paths=min(200, n_paths), n_steps=100)
         return price, se, ST, payoffs, bs, paths
 
-    price, se, ST, payoffs, bs_price, paths = _run_mc(S0, K, r, sigma, T, n_paths)
+    price, se, ST, payoffs, bs_price, paths = _run_mc(S0, K, r, sigma, T, n_paths, _ot)
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("MC Price", f"${price:.4f}")
-    m2.metric("Black-Scholes", f"${bs_price:.4f}")
+    m2.metric(f"Black-Scholes ({eu_opt_type})", f"${bs_price:.4f}")
     m3.metric("Std Error", f"${se:.4f}")
     m4.metric("95% CI", f"[${price-1.96*se:.3f}, ${price+1.96*se:.3f}]")
 
@@ -360,6 +367,7 @@ $$C_0 = e^{-rT}\\, \\mathbb{E}[\\max(S_T - K,\\, 0)]$$
         st.plotly_chart(fig, use_container_width=True)
 
     with tab2:
+        _itm_label = f"S_T > K={K}" if _ot == "call" else f"S_T < K={K}"
         fig = go.Figure()
         fig.add_trace(go.Histogram(
             x=ST, nbinsx=80, name="Simulated S_T",
@@ -385,30 +393,17 @@ $$C_0 = e^{-rT}\\, \\mathbb{E}[\\max(S_T - K,\\, 0)]$$
                           showlegend=False, margin=dict(t=40, b=40))
         st.plotly_chart(fig, use_container_width=True)
         itm_pct = 100 * len(itm) / len(payoffs)
-        st.caption(f"{itm_pct:.1f}% of paths finish in-the-money (S_T > K = {K})")
+        _itm_cond = f"S_T > K = {K}" if _ot == "call" else f"S_T < K = {K}"
+        st.caption(f"{itm_pct:.1f}% of paths finish in-the-money ({_itm_cond})")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # PAGE 4 — Quantum MC Option Pricing
 # ═══════════════════════════════════════════════════════════════════════════════
 elif page == "🔬 Quantum MC — Option Pricing":
-    st.title("Quantum Monte Carlo: Option Pricing via QAE")
-
-    st.markdown("""
-**Quantum Amplitude Estimation (QAE)** encodes the option payoff expectation as a quantum
-amplitude and estimates it with **quadratic fewer queries** than classical MC.
-
-**Algorithm sketch:**
-1. **State loading** — `LogNormalDistribution` circuit encodes p(Sᵢ) into amplitudes:
-   $|\\psi\\rangle = \\sum_i \\sqrt{p_i}\\,|i\\rangle$
-2. **Payoff oracle** — `EuropeanCallExpectedValue` rotates an ancilla qubit:
-   $|\\psi\\rangle|0\\rangle \\xrightarrow{\\mathcal{F}} \\sum_i \\sqrt{p_i}|i\\rangle\\bigl(\\sqrt{1-f_i}|0\\rangle + \\sqrt{f_i}|1\\rangle\\bigr)$
-3. **IAE** — Iterative Amplitude Estimation measures the ancilla amplitude ≈ $\\sqrt{\\mathbb{E}[f(S_T)]}$,
-   achieving error **ε** in **O(1/ε)** shots vs classical **O(1/ε²)**.
-""")
-
     with st.sidebar:
         st.subheader("Option Parameters")
+        qeu_opt_type = st.radio("Option type", ["Call", "Put"], horizontal=True, key="qeu_ot")
         S0q    = st.slider("Spot price S₀",    50.0, 200.0, 100.0, 1.0,   key="qs0")
         Kq     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="qk")
         rq     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05,  0.005, key="qr",  format="%.3f")
@@ -416,50 +411,76 @@ amplitude and estimates it with **quadratic fewer queries** than classical MC.
         Tq     = st.slider("Expiry T (years)",  0.1,  3.0,   1.0,  0.1,    key="qt")
         st.subheader("QAE Parameters")
         n_qubits = st.slider("Uncertainty qubits", 2, 5, 3,
-                             help="2ⁿ discretised price levels (3→8, 4→16, 5→32)")
-        epsilon  = st.select_slider("Target error ε", [0.05, 0.02, 0.01, 0.005], value=0.02)
+                             help="2ⁿ discretised price levels (3→8, 4→16, 5→32)", key="qeu_nq")
+        epsilon  = st.select_slider("Target error ε", [0.05, 0.02, 0.01, 0.005], value=0.02, key="qeu_eps")
 
-    bs_ref = black_scholes_call(S0q, Kq, rq, sigmaq, Tq)
+    _qot = qeu_opt_type.lower()
+    st.title(f"Quantum Monte Carlo: European {qeu_opt_type} via QAE")
+
+    _put_note = ""
+    if _qot == "put":
+        _put_note = (
+            "> **Put pricing method:** QAE prices the call, then applies exact **put-call parity**  \n"
+            "> P = C − S₀ + K·e^{−rT}.  The same oracle queries are used; confidence interval shifts rigidly.\n\n"
+        )
+
+    st.markdown(f"""
+**Quantum Amplitude Estimation (QAE)** encodes the option payoff expectation as a quantum
+amplitude and estimates it with **quadratic fewer queries** than classical MC.
+
+**Algorithm sketch:**
+1. **State loading** — `LogNormalDistribution` circuit encodes p(Sᵢ) into amplitudes:
+   $|\\psi\\rangle = \\sum_i \\sqrt{{p_i}}\\,|i\\rangle$
+2. **Payoff oracle** — `EuropeanCallExpectedValue` rotates an ancilla qubit:
+   $|\\psi\\rangle|0\\rangle \\xrightarrow{{\\mathcal{{F}}}} \\sum_i \\sqrt{{p_i}}|i\\rangle\\bigl(\\sqrt{{1-f_i}}|0\\rangle + \\sqrt{{f_i}}|1\\rangle\\bigr)$
+3. **IAE** — Iterative Amplitude Estimation achieves error **ε** in **O(1/ε)** shots vs classical **O(1/ε²)**.
+
+{_put_note}""")
+
+    bs_ref = (black_scholes_call(S0q, Kq, rq, sigmaq, Tq) if _qot == "call"
+              else black_scholes_put(S0q, Kq, rq, sigmaq, Tq))
 
     col_info, col_run = st.columns([3, 1])
     with col_info:
-        st.info(f"Black-Scholes reference price: **${bs_ref:.4f}**  |  "
+        st.info(f"Black-Scholes {qeu_opt_type} reference: **${bs_ref:.4f}**  |  "
                 f"Using **{2**n_qubits}** discrete price levels  |  "
                 f"Target precision: **ε = {epsilon}**")
     with col_run:
         run_qae = st.button("▶ Run QAE", type="primary", disabled=not QISKIT_AVAILABLE)
 
+    qae_cache_key = f"qae_result_{_qot}_{S0q}_{Kq}_{rq}_{sigmaq}_{Tq}_{n_qubits}_{epsilon}"
+
     if not QISKIT_AVAILABLE:
         st.warning(f"Qiskit packages not installed ({QISKIT_ERR}). "
                    "Install them to run the actual quantum simulation.")
         st.markdown("### What you would see")
-        st.markdown("""
-- Quantum circuit diagram (LogNormalDistribution ∘ EuropeanCallExpectedValue)
+        st.markdown(f"""
+- Quantum circuit diagram (LogNormalDistribution ∘ European{qeu_opt_type}ExpectedValue)
 - IAE convergence: estimated price narrowing toward Black-Scholes with each Grover iteration
 - Confidence interval shrinking as **O(1/oracle_queries)** instead of O(1/√N)
 - Number of oracle queries typically **10–50×** fewer than classical MC for the same accuracy
 """)
     else:
-        if run_qae or "qae_result" not in st.session_state:
-            with st.spinner("Running Quantum Amplitude Estimation on Aer simulator…"):
+        if run_qae or qae_cache_key not in st.session_state:
+            with st.spinner(f"Running QAE for European {qeu_opt_type} on Aer simulator…"):
                 result = quantum_option_price(
                     S0q, Kq, rq, sigmaq, Tq,
                     num_uncertainty_qubits=n_qubits,
                     epsilon=epsilon,
+                    option_type=_qot,
                 )
-            st.session_state["qae_result"] = result
+            st.session_state[qae_cache_key] = result
 
-        result = st.session_state.get("qae_result")
+        result = st.session_state.get(qae_cache_key)
 
         if result and result.success:
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("QAE Price", f"${result.price:.4f}")
-            m2.metric("Black-Scholes", f"${bs_ref:.4f}")
+            m1.metric(f"QAE {qeu_opt_type} Price", f"${result.price:.4f}")
+            m2.metric(f"Black-Scholes ({qeu_opt_type})", f"${bs_ref:.4f}")
             m3.metric("Oracle queries", f"{result.num_oracle_queries:,}")
             m4.metric("95% CI", f"[${result.conf_int[0]:.3f}, ${result.conf_int[1]:.3f}]")
 
             error_q = abs(result.price - bs_ref)
-            # Classical MC shots needed for same accuracy
             classical_equiv = int((1.96 / error_q) ** 2) if error_q > 1e-9 else 0
 
             st.success(
@@ -467,7 +488,6 @@ amplitude and estimates it with **quadratic fewer queries** than classical MC.
                 f"Classical MC would need ≈ **{classical_equiv:,} paths** for the same accuracy"
             )
 
-            # Circuit info
             if result.circuit_qubits:
                 ci1, ci2 = st.columns(2)
                 ci1.metric("Circuit qubits", result.circuit_qubits)
@@ -509,22 +529,9 @@ amplitude and estimates it with **quadratic fewer queries** than classical MC.
 # PAGE 5 — Classical MC American Options (LSM)
 # ═══════════════════════════════════════════════════════════════════════════════
 elif page == "🎯 Classical MC — American Options":
-    st.title("Classical MC: American Put via Least-Squares Monte Carlo")
-
-    st.markdown("""
-**Longstaff-Schwartz (LSM)** prices American options by working *backward* through simulated paths.
-
-At each exercise date, for in-the-money paths we regress discounted future cashflows on
-polynomial basis functions of the current stock price to estimate the **continuation value**
-$C(S_t)$. The holder exercises when:
-
-$$\\text{exercise value} = \\max(K - S_t,\\, 0) > \\hat{C}(S_t) = \\beta_0 + \\beta_1 S_t + \\beta_2 S_t^2$$
-
-Early-exercise premium = American price − European put price (always ≥ 0).
-""")
-
     with st.sidebar:
         st.subheader("Option Parameters")
+        am_opt_type = st.radio("Option type", ["Put", "Call"], horizontal=True, key="am_ot")
         am_S0    = st.slider("Spot S₀",           50.0, 200.0, 100.0, 1.0,   key="am_s0")
         am_K     = st.slider("Strike K",           50.0, 200.0, 105.0, 1.0,   key="am_k")
         am_r     = st.slider("Risk-free rate r",   0.0,  0.15,  0.05,  0.005, key="am_r", format="%.3f")
@@ -537,21 +544,50 @@ Early-exercise premium = American price − European put price (always ≥ 0).
             "Time steps", options=[20, 50, 100, 200], value=50, key="am_steps"
         )
 
-    @st.cache_data
-    def _run_lsm(S0, K, r, sigma, T, n_paths, n_steps):
-        price, se, paths, ex_step = price_american_put_lsm(S0, K, r, sigma, T, n_paths, n_steps)
-        eu_put = black_scholes_put(S0, K, r, sigma, T)
-        return price, se, paths, ex_step, eu_put
+    _am_ot = am_opt_type.lower()
+    _is_call = _am_ot == "call"
+    _exercise_expr = r"\max(S_t - K,\, 0)" if _is_call else r"\max(K - S_t,\, 0)"
+    _eu_bs_fn = black_scholes_call if _is_call else black_scholes_put
 
-    price, se, paths, ex_step, eu_put = _run_lsm(
-        am_S0, am_K, am_r, am_sigma, am_T, am_paths, am_steps
+    st.title(f"Classical MC: American {am_opt_type} via Least-Squares Monte Carlo")
+
+    _call_note = ""
+    if _is_call:
+        _call_note = (
+            "> **Note:** For a non-dividend-paying stock, it is **never optimal to exercise an American "
+            "call early** (Merton 1973) — so the American call = European call and the early-exercise "
+            "premium is zero. LSM with polynomial basis functions may show small spurious early-exercise "
+            "due to regression extrapolation; any deviation from the Black-Scholes call is MC noise.\n\n"
+        )
+
+    st.markdown(f"""
+**Longstaff-Schwartz (LSM)** prices American options by working *backward* through simulated paths.
+
+At each exercise date, for in-the-money paths we regress discounted future cashflows on
+polynomial basis functions of the current stock price to estimate the **continuation value**
+$C(S_t)$. The holder exercises when:
+
+$$\\text{{exercise value}} = {_exercise_expr} > \\hat{{C}}(S_t) = \\beta_0 + \\beta_1 S_t + \\beta_2 S_t^2$$
+
+{_call_note}Early-exercise premium = American price − European {_am_ot} price (always ≥ 0).
+""")
+
+    @st.cache_data
+    def _run_lsm(S0, K, r, sigma, T, n_paths, n_steps, ot):
+        price, se, paths, ex_step = price_american_lsm(S0, K, r, sigma, T, n_paths, n_steps, option_type=ot)
+        eu_price = (black_scholes_call(S0, K, r, sigma, T) if ot == "call"
+                    else black_scholes_put(S0, K, r, sigma, T))
+        return price, se, paths, ex_step, eu_price
+
+    price, se, paths, ex_step, eu_price = _run_lsm(
+        am_S0, am_K, am_r, am_sigma, am_T, am_paths, am_steps, _am_ot
     )
-    premium = price - eu_put
+    premium = price - eu_price
     dt = am_T / am_steps
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("American Put (LSM)", f"${price:.4f}")
-    m2.metric("European Put (BS)", f"${eu_put:.4f}")
+    m1.metric(f"American {am_opt_type} (LSM)", f"${price:.4f}")
+    m2.metric(f"European {am_opt_type} (BS)", f"${eu_price:.4f}")
     m3.metric("Early-exercise premium", f"${premium:.4f}")
     m4.metric("Std error", f"${se:.4f}")
 
@@ -561,16 +597,13 @@ Early-exercise premium = American price − European put price (always ≥ 0).
         st.subheader("GBM paths coloured by exercise timing")
         t_grid = np.linspace(0, am_T, paths.shape[1])
         n_show = min(200, paths.shape[0])
-        ex_frac = ex_step[:n_show] / am_steps  # 0=early, 1=maturity
 
         fig = go.Figure()
         for i in range(n_show):
-            ex_t = ex_step[i] * dt
             color_val = ex_step[i] / am_steps
             r_c = int(244 * color_val)
             g_c = int(67 + (150 - 67) * (1 - color_val))
-            b_c = 54
-            color = f"rgba({r_c},{g_c},{b_c},0.35)"
+            color = f"rgba({r_c},{g_c},54,0.35)"
             fig.add_trace(go.Scatter(
                 x=t_grid, y=paths[i], mode="lines",
                 line=dict(color=color, width=0.8),
@@ -594,15 +627,17 @@ Early-exercise premium = American price − European put price (always ≥ 0).
 
     with tab2:
         st.subheader("Exercise boundary: critical stock price vs time")
-        # For each time step, find the highest S where early exercise occurred
         boundary_t, boundary_s = [], []
         for t_idx in range(1, am_steps):
             exercised_here = (ex_step == t_idx)
             if np.any(exercised_here):
                 boundary_t.append(t_idx * dt)
-                boundary_s.append(float(paths[exercised_here, t_idx].max()))
+                # For put: highest S exercised = boundary. For call: lowest S exercised.
+                s_vals = paths[exercised_here, t_idx]
+                boundary_s.append(float(s_vals.max() if _is_call else s_vals.max()))
 
         if boundary_t:
+            _bnd_label = "Lowest S*(t) — exercise call above" if _is_call else "Highest S*(t) — exercise put below"
             fig2 = go.Figure()
             fig2.add_trace(go.Scatter(
                 x=boundary_t, y=boundary_s, mode="lines+markers",
@@ -618,26 +653,31 @@ Early-exercise premium = American price − European put price (always ≥ 0).
                 margin=dict(t=20, b=40),
             )
             st.plotly_chart(fig2, use_container_width=True)
-            st.info("Below S*(t): exercise immediately.  Above S*(t): hold the option.")
+            _exer_note = ("Above S*(t): exercise call.  Below S*(t): hold." if _is_call
+                          else "Below S*(t): exercise put.  Above S*(t): hold.")
+            st.info(_exer_note)
         else:
-            st.info("No early exercise detected — option behaves like a European put for these parameters.")
+            st.info(f"No early exercise detected — American {_am_ot} = European {_am_ot} for these parameters.")
 
     with tab3:
         st.subheader("LSM regression at a single time step")
-        t_show = st.slider("Time step to inspect", 1, am_steps - 1, am_steps // 2)
+        t_show = st.slider("Time step to inspect", 1, am_steps - 1, am_steps // 2, key="am_tshow")
         S_t = paths[:, t_show]
-        itm = S_t < am_K
-        if np.sum(itm) > 10:
-            S_itm = S_t[itm]
+        itm_mask = (S_t > am_K) if _is_call else (S_t < am_K)
+        if np.sum(itm_mask) > 10:
+            S_itm = S_t[itm_mask]
             df_step = np.exp(-am_r * dt)
-            disc_cf = (paths[itm, -1] < am_K) * np.maximum(am_K - paths[itm, -1], 0.0)
-            disc_cf = disc_cf * df_step ** (am_steps - t_show)
+            terminal = (np.maximum(paths[itm_mask, -1] - am_K, 0.0) if _is_call
+                        else np.maximum(am_K - paths[itm_mask, -1], 0.0))
+            disc_cf = terminal * df_step ** (am_steps - t_show)
 
             S_plot = np.linspace(S_itm.min(), S_itm.max(), 200)
             X_fit = np.column_stack([np.ones(len(S_itm)), S_itm, S_itm**2])
             coeffs, _, _, _ = np.linalg.lstsq(X_fit, disc_cf, rcond=None)
             cont_line = coeffs[0] + coeffs[1] * S_plot + coeffs[2] * S_plot**2
-            exercise_line = np.maximum(am_K - S_plot, 0.0)
+            exercise_line = (np.maximum(S_plot - am_K, 0.0) if _is_call
+                             else np.maximum(am_K - S_plot, 0.0))
+            _ex_label = "Immediate exercise S−K" if _is_call else "Immediate exercise K−S"
 
             fig3 = go.Figure()
             fig3.add_trace(go.Scatter(
@@ -653,7 +693,7 @@ Early-exercise premium = American price − European put price (always ≥ 0).
             fig3.add_trace(go.Scatter(
                 x=S_plot, y=exercise_line, mode="lines",
                 line=dict(color="#FF9800", width=2.5, dash="dash"),
-                name="Immediate exercise K−S",
+                name=_ex_label,
             ))
             fig3.update_layout(
                 template="plotly_dark", height=380,
@@ -662,7 +702,7 @@ Early-exercise premium = American price − European put price (always ≥ 0).
             )
             st.plotly_chart(fig3, use_container_width=True)
             st.caption(
-                f"At t={t_show*dt:.2f}y — {np.sum(itm):,} ITM paths. "
+                f"At t={t_show*dt:.2f}y — {np.sum(itm_mask):,} ITM paths. "
                 "Exercise where orange line (payoff) is above green line (continuation)."
             )
         else:
@@ -673,32 +713,9 @@ Early-exercise premium = American price − European put price (always ≥ 0).
 # PAGE 6 — Quantum MC American Options
 # ═══════════════════════════════════════════════════════════════════════════════
 elif page == "⚛ Quantum MC — American Options":
-    st.title("Quantum MC: American Put via QAE Backward Induction")
-
-    st.markdown("""
-**Can quantum computing price American options?**  Yes — with a quadratic speedup in
-the sample complexity of each conditional expectation.
-
-**Algorithm (quantum backward induction):**
-1. Discretise the stock price into **N = 2ⁿ** levels on a fixed grid.
-2. At expiry: V(s) = max(K − s, 0)  *(classical, exact)*
-3. At each backward step t = T−dt, T−2dt, …, dt: for every grid node sᵢ,
-
-$$\\hat{C}(s_i,t) = e^{-r\\,\\delta t}\\cdot \\underbrace{\\text{QAE}\\!\\left(\\mathbb{E}\\left[V(S_{t+\\delta t}) \\mid S_t = s_i\\right]\\right)}_{\\text{quadratic speedup here}}$$
-
-4. Exercise rule: V(sᵢ, t) = max(K − sᵢ,  Ĉ(sᵢ, t))
-5. At t = 0: one final QAE from the known S₀.
-
-**Quantum circuit per node:**
-- `LogNormalDistribution` prepares  Σⱼ √pᵢⱼ |j⟩  (GBM one-step transition from sᵢ)
-- Multi-controlled-RY oracle rotates ancilla by  arcsin(√(V(sⱼ)/V_max))
-- IAE estimates P(ancilla = |1⟩) = E[V/V_max] → multiply by V_max
-
-**Speedup:** O(N · n_steps / ε)  query complexity vs O(N · n_steps / ε²) classical samples.
-""")
-
     with st.sidebar:
         st.subheader("Option Parameters")
+        qa_opt_type = st.radio("Option type", ["Put", "Call"], horizontal=True, key="qa_ot")
         qa_S0    = st.slider("Spot S₀",          50.0, 200.0, 100.0, 1.0,   key="qa_s0")
         qa_K     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="qa_k")
         qa_r     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05,  0.005, key="qa_r", format="%.3f")
@@ -716,43 +733,75 @@ $$\\hat{C}(s_i,t) = e^{-r\\,\\delta t}\\cdot \\underbrace{\\text{QAE}\\!\\left(\
             "QAE target ε (amplitude)", [0.1, 0.05, 0.02], value=0.05, key="qa_eps"
         )
 
+    _qa_ot = qa_opt_type.lower()
+    _qa_is_call = _qa_ot == "call"
+    _qa_payoff_expr = r"max(S − K, 0)" if _qa_is_call else r"max(K − s, 0)"
+
+    st.title(f"Quantum MC: American {qa_opt_type} via QAE Backward Induction")
+
+    _qa_call_note = ""
+    if _qa_is_call:
+        _qa_call_note = (
+            "> **American call on non-dividend stock:** Early exercise is never optimal "
+            "(Merton 1973), so the quantum backward induction will find no early-exercise "
+            "boundary and price = European call via QAE (put-call parity).\n\n"
+        )
+
+    st.markdown(f"""
+**Can quantum computing price American options?**  Yes — with a quadratic speedup in
+the sample complexity of each conditional expectation.
+
+**Algorithm (quantum backward induction):**
+1. Discretise the stock price into **N = 2ⁿ** levels on a fixed grid.
+2. At expiry: V(s) = {_qa_payoff_expr}  *(classical, exact)*
+3. At each backward step t = T−dt, T−2dt, …, dt: for every grid node sᵢ,
+
+$$\\hat{{C}}(s_i,t) = e^{{-r\\,\\delta t}}\\cdot \\underbrace{{\\text{{QAE}}\\!\\left(\\mathbb{{E}}\\left[V(S_{{t+\\delta t}}) \\mid S_t = s_i\\right]\\right)}}_{{\\text{{quadratic speedup here}}}}$$
+
+4. Exercise rule: V(sᵢ, t) = max({_qa_payoff_expr},  Ĉ(sᵢ, t))
+5. At t = 0: one final QAE from the known S₀.
+
+{_qa_call_note}**Speedup:** O(N · n_steps / ε)  query complexity vs O(N · n_steps / ε²) classical samples.
+""")
+
     N_q = 2 ** qa_nq
     n_qae_calls = N_q * qa_steps + 1
-    eu_put_ref = black_scholes_put(qa_S0, qa_K, qa_r, qa_sigma, qa_T)
-    lsm_ref, _, _, _ = price_american_put_lsm(
-        qa_S0, qa_K, qa_r, qa_sigma, qa_T, n_paths=20_000, n_steps=50
+    eu_bs_ref = (black_scholes_call(qa_S0, qa_K, qa_r, qa_sigma, qa_T) if _qa_is_call
+                 else black_scholes_put(qa_S0, qa_K, qa_r, qa_sigma, qa_T))
+    lsm_ref, _, _, _ = price_american_lsm(
+        qa_S0, qa_K, qa_r, qa_sigma, qa_T, n_paths=20_000, n_steps=50, option_type=_qa_ot
     )
 
     st.info(
         f"Grid: **{N_q}** price levels  |  "
         f"**{qa_steps}** exercise dates  |  "
         f"**{n_qae_calls}** QAE calls total  |  "
-        f"European put (BS): **${eu_put_ref:.3f}**  |  "
+        f"European {_qa_ot} (BS): **${eu_bs_ref:.3f}**  |  "
         f"Classical LSM reference: **${lsm_ref:.3f}**"
     )
 
     if not QISKIT_AVAILABLE:
         st.warning(f"Qiskit not installed ({QISKIT_ERR}). Install to run the quantum simulation.")
-        st.markdown("""
+        st.markdown(f"""
 **What you would see if Qiskit were installed:**
-- QAE-estimated American put price alongside the classical LSM reference
+- QAE-estimated American {_qa_ot} price alongside the classical LSM reference
 - Exercise boundary recovered from quantum backward induction
 - Total oracle queries vs equivalent classical paths
 - Circuit diagram for the value oracle at one grid node
 """)
     else:
-        cache_key = f"qam_{qa_S0}_{qa_K}_{qa_r}_{qa_sigma}_{qa_T}_{qa_nq}_{qa_steps}_{qa_eps}"
+        cache_key = f"qam_{_qa_ot}_{qa_S0}_{qa_K}_{qa_r}_{qa_sigma}_{qa_T}_{qa_nq}_{qa_steps}_{qa_eps}"
         run_qam = st.button("▶ Run Quantum Backward Induction", type="primary")
 
         if run_qam or cache_key not in st.session_state:
-            total = n_qae_calls
-            prog = st.progress(0, text=f"Running {total} QAE calls…")
+            prog = st.progress(0, text=f"Running {n_qae_calls} QAE calls…")
             with st.spinner("Quantum backward induction in progress…"):
                 result = quantum_american_put_price(
                     qa_S0, qa_K, qa_r, qa_sigma, qa_T,
                     n_steps=qa_steps,
                     num_uncertainty_qubits=qa_nq,
                     epsilon=qa_eps,
+                    option_type=_qa_ot,
                 )
             prog.empty()
             st.session_state[cache_key] = result
@@ -760,12 +809,10 @@ $$\\hat{C}(s_i,t) = e^{-r\\,\\delta t}\\cdot \\underbrace{\\text{QAE}\\!\\left(\
         result = st.session_state.get(cache_key)
 
         if result and result.success:
-            premium_q = result.price - eu_put_ref
-            classical_equiv = int(n_qae_calls / qa_eps)  # O(1/ε) → classical O(1/ε²)
-            quantum_queries = result.num_oracle_queries
+            premium_q = result.price - eu_bs_ref
 
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("QAE American Put", f"${result.price:.4f}")
+            m1.metric(f"QAE American {qa_opt_type}", f"${result.price:.4f}")
             m2.metric("Classical LSM", f"${lsm_ref:.4f}")
             m3.metric("Early-ex premium", f"${premium_q:.4f}")
             m4.metric("Oracle queries", f"{result.num_oracle_queries:,}")
@@ -785,12 +832,14 @@ $$\\hat{C}(s_i,t) = e^{-r\\,\\delta t}\\cdot \\underbrace{\\text{QAE}\\!\\left(\
                 st.subheader("Exercise boundary from quantum backward induction")
                 t_eb = [tb for tb, _ in result.exercise_boundary]
                 s_eb = [sb for _, sb in result.exercise_boundary]
+                _eb_note = ("Highest S*(t) — exercise put below" if not _qa_is_call
+                            else "Lowest S*(t) — exercise call above")
                 fig_eb = go.Figure()
                 fig_eb.add_trace(go.Scatter(
                     x=t_eb, y=s_eb, mode="lines+markers",
                     line=dict(color="#FF9800", width=2.5),
                     marker=dict(size=8, symbol="circle"),
-                    name="Critical S*(t) — QAE",
+                    name=f"Critical S*(t) — QAE {qa_opt_type}",
                 ))
                 fig_eb.add_hline(y=qa_K, line_dash="dash", line_color="white",
                                  annotation_text=f"Strike K={qa_K}")
@@ -801,11 +850,11 @@ $$\\hat{C}(s_i,t) = e^{-r\\,\\delta t}\\cdot \\underbrace{\\text{QAE}\\!\\left(\
                 )
                 st.plotly_chart(fig_eb, use_container_width=True)
                 st.caption(
-                    "Each orange point is the highest price node where the quantum backward "
-                    "induction recommends immediate exercise at that date."
+                    f"Each orange point is the critical price node from quantum backward "
+                    f"induction at that date. ({_eb_note}.)"
                 )
             else:
-                st.info("No early exercise detected — option behaves like European for these parameters/grid resolution.")
+                st.info(f"No early exercise detected — American {_qa_ot} = European {_qa_ot} for these parameters.")
 
         elif result and not result.success:
             st.error(f"Quantum pricing failed:\n\n```\n{result.error}\n```")
