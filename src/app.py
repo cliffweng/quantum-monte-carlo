@@ -67,6 +67,12 @@ with st.sidebar:
         st.warning("Qiskit not found — quantum section shows theory only.")
         with st.expander("Install"):
             st.code("pip install qiskit qiskit-aer qiskit-algorithms qiskit-finance")
+    st.divider()
+    st.caption("Built by **Cliff Weng**")
+    st.caption(
+        "If you use or adapt this project in research, teaching, or software, "
+        "please credit: *Quantum Monte Carlo Explorer* by Cliff Weng."
+    )
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # PAGE 1 — Classical MC π Estimation
