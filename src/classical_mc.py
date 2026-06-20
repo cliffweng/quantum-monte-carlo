@@ -55,6 +55,81 @@ def simulate_gbm_paths(S0: float, r: float, sigma: float, T: float,
     return S0 * np.exp(log_paths)
 
 
+def binomial_tree_data(
+    S0: float, K: float, r: float, sigma: float, T: float,
+    n_vis_steps: int = 8, option_type: str = "put",
+):
+    """
+    Build the full binomial tree for visualization (small n_vis_steps).
+
+    Returns (stock_tree, value_tree, exercise_tree, dt, u, d, p) where each
+    *_tree is a list of lists: tree[i][j] = value at step i with j up-moves.
+    exercise_tree[i][j] = True  →  early exercise is optimal at that node.
+    """
+    dt = T / n_vis_steps
+    u = np.exp(sigma * np.sqrt(dt))
+    d = 1.0 / u
+    p = (np.exp(r * dt) - d) / (u - d)
+    df_step = np.exp(-r * dt)
+    is_put = option_type == "put"
+
+    stock_tree = [[S0 * u ** j * d ** (i - j) for j in range(i + 1)]
+                  for i in range(n_vis_steps + 1)]
+
+    V_term = [max(K - s, 0.0) if is_put else max(s - K, 0.0) for s in stock_tree[-1]]
+    value_tree = [None] * (n_vis_steps + 1)
+    exercise_tree = [None] * (n_vis_steps + 1)
+    value_tree[n_vis_steps] = V_term[:]
+    exercise_tree[n_vis_steps] = [v > 0 for v in V_term]
+
+    for i in range(n_vis_steps - 1, -1, -1):
+        V_next = value_tree[i + 1]
+        V_row, ex_row = [], []
+        for j in range(i + 1):
+            cont = df_step * (p * V_next[j + 1] + (1 - p) * V_next[j])
+            intr = (max(K - stock_tree[i][j], 0.0) if is_put
+                    else max(stock_tree[i][j] - K, 0.0))
+            V_row.append(max(cont, intr))
+            ex_row.append(intr > cont and intr > 0)
+        value_tree[i] = V_row
+        exercise_tree[i] = ex_row
+
+    return stock_tree, value_tree, exercise_tree, dt, u, d, p
+
+
+def price_american_binomial(
+    S0: float, K: float, r: float, sigma: float, T: float,
+    n_steps: int = 500, option_type: str = "put",
+) -> float:
+    """
+    Cox-Ross-Rubinstein binomial tree price for an American call or put.
+
+    With n_steps=500 this is effectively exact and serves as a benchmark
+    comparable to Black-Scholes for European options.
+    """
+    dt = T / n_steps
+    u = np.exp(sigma * np.sqrt(dt))
+    d = 1.0 / u
+    p = (np.exp(r * dt) - d) / (u - d)
+    df = np.exp(-r * dt)
+    is_put = option_type == "put"
+
+    # Terminal stock prices: index j = number of up-moves (0 → n_steps)
+    j = np.arange(n_steps + 1)
+    ST = S0 * u ** j * d ** (n_steps - j)
+
+    V = np.maximum(K - ST, 0.0) if is_put else np.maximum(ST - K, 0.0)
+
+    for i in range(n_steps - 1, -1, -1):
+        j_i = np.arange(i + 1)
+        S_i = S0 * u ** j_i * d ** (i - j_i)
+        V = df * (p * V[1:i + 2] + (1 - p) * V[0:i + 1])
+        intrinsic = np.maximum(K - S_i, 0.0) if is_put else np.maximum(S_i - K, 0.0)
+        V = np.maximum(V, intrinsic)
+
+    return float(V[0])
+
+
 def black_scholes_call(S0: float, K: float, r: float, sigma: float, T: float) -> float:
     """Closed-form Black-Scholes price for a European call."""
     d1 = (np.log(S0 / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))

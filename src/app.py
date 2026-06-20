@@ -23,6 +23,8 @@ from classical_mc import (
     black_scholes_put,
     price_american_lsm,
     price_american_put_lsm,
+    price_american_binomial,
+    binomial_tree_data,
 )
 from quantum_mc import (
     quantum_option_price,
@@ -306,13 +308,19 @@ elif page == "📈 Classical MC — Option Pricing":
     with st.sidebar:
         st.subheader("Option Parameters")
         eu_opt_type = st.radio("Option type", ["Call", "Put"], horizontal=True, key="eu_ot")
-        S0    = st.slider("Spot price S₀",     50.0, 200.0, 100.0, 1.0,   key="eu_s0")
-        K     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="eu_k")
-        r     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05, 0.005,  format="%.3f", key="eu_r")
-        sigma = st.slider("Volatility σ",      0.05, 0.80,  0.20, 0.01,   format="%.2f", key="eu_sig")
-        T     = st.slider("Expiry T (years)",  0.1,  3.0,   1.0,  0.1,    key="eu_T")
+        S0    = st.slider("Spot price S₀",     50.0, 200.0, 100.0, 1.0,   key="eu_s0",
+                          help="Current market price of the stock. The option payoff depends on where the stock is relative to the strike at expiry.")
+        K     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="eu_k",
+                          help="Pre-agreed price at which the option can be exercised. Call pays max(S−K,0); put pays max(K−S,0).")
+        r     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05, 0.005,  format="%.3f", key="eu_r",
+                          help="Continuously compounded risk-free rate (e.g. 0.05 = 5% p.a.). Used to discount future payoffs to present value.")
+        sigma = st.slider("Volatility σ",      0.05, 0.80,  0.20, 0.01,   format="%.2f", key="eu_sig",
+                          help="Annual volatility — how much the stock fluctuates. S&P 500 historical σ ≈ 15–20%. Higher σ → option is worth more (more upside potential).")
+        T     = st.slider("Expiry T (years)",  0.1,  3.0,   1.0,  0.1,    key="eu_T",
+                          help="Time to option expiry in years. 0.25 = 3 months, 0.5 = 6 months, 2.0 = 2 years.")
         n_paths = st.select_slider(
-            "MC paths", options=[1_000, 5_000, 10_000, 50_000, 100_000], value=10_000, key="eu_np"
+            "MC paths", options=[1_000, 5_000, 10_000, 50_000, 100_000], value=10_000, key="eu_np",
+            help="Number of simulated GBM paths. Standard error ∝ 1/√N — quadrupling paths halves the error. 10,000 paths balances speed and accuracy.",
         )
 
     _ot = eu_opt_type.lower()
@@ -329,6 +337,20 @@ $$S_T = S_0 \\exp\\!\\left[(r - \\tfrac{{\\sigma^2}}{{2}})T + \\sigma\\sqrt{{T}}
 {_payoff_formula}
 """)
 
+    with st.expander("How does Monte Carlo option pricing work?"):
+        st.markdown("""
+    1. **Simulate** N independent stock price paths from today (t=0) to expiry (T) using GBM
+    2. **Compute** the option payoff on each terminal price S_T
+    3. **Average** the payoffs and **discount** back to today: Price = e^{-rT} · mean(payoffs)
+
+    The **Law of Large Numbers** guarantees convergence; the **Central Limit Theorem** gives the ±1.96·SE confidence interval.
+    The error shrinks as 1/√N — doubling accuracy requires 4× more paths.
+
+    **Why does GBM have (r − σ²/2) and not just r?**
+    The drift correction −σ²/2 converts from arithmetic to geometric mean: if log returns are
+    N(μ, σ²) then E[S_T] = S₀·e^{μT} only when μ = r−σ²/2 (Itô's lemma).
+    """)
+
     @st.cache_data
     def _run_mc(S0, K, r, sigma, T, n_paths, ot):
         price, se, ST, payoffs = price_european_mc(S0, K, r, sigma, T, n_paths, option_type=ot)
@@ -339,10 +361,14 @@ $$S_T = S_0 \\exp\\!\\left[(r - \\tfrac{{\\sigma^2}}{{2}})T + \\sigma\\sqrt{{T}}
     price, se, ST, payoffs, bs_price, paths = _run_mc(S0, K, r, sigma, T, n_paths, _ot)
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("MC Price", f"${price:.4f}")
-    m2.metric(f"Black-Scholes ({eu_opt_type})", f"${bs_price:.4f}")
-    m3.metric("Std Error", f"${se:.4f}")
-    m4.metric("95% CI", f"[${price-1.96*se:.3f}, ${price+1.96*se:.3f}]")
+    m1.metric("MC Price", f"${price:.4f}",
+              help="Monte Carlo estimate of the discounted expected payoff: e^{-rT}·E[max(payoff)]. Computed as the sample mean over all simulated paths.")
+    m2.metric(f"Black-Scholes ({eu_opt_type})", f"${bs_price:.4f}",
+              help="Closed-form analytical price under Black-Scholes-Merton (1973) assumptions (GBM, no dividends, constant σ). Exact benchmark for European options.")
+    m3.metric("Std Error", f"${se:.4f}",
+              help="Standard error of the MC estimate = σ_payoffs / √N. Represents ±1σ uncertainty. The 95% CI is MC Price ± 1.96 × SE.")
+    m4.metric("95% CI", f"[${price-1.96*se:.3f}, ${price+1.96*se:.3f}]",
+              help="95% confidence interval for the true option price: [MC − 1.96·SE, MC + 1.96·SE]. If you ran the simulation many times, 95% of intervals would contain the true price.")
 
     tab1, tab2, tab3 = st.tabs(["Price Paths", "Terminal Distribution", "Payoff Distribution"])
 
@@ -404,15 +430,22 @@ elif page == "🔬 Quantum MC — Option Pricing":
     with st.sidebar:
         st.subheader("Option Parameters")
         qeu_opt_type = st.radio("Option type", ["Call", "Put"], horizontal=True, key="qeu_ot")
-        S0q    = st.slider("Spot price S₀",    50.0, 200.0, 100.0, 1.0,   key="qs0")
-        Kq     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="qk")
-        rq     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05,  0.005, key="qr",  format="%.3f")
-        sigmaq = st.slider("Volatility σ",      0.05, 0.80,  0.20,  0.01,  key="qsig",format="%.2f")
-        Tq     = st.slider("Expiry T (years)",  0.1,  3.0,   1.0,  0.1,    key="qt")
+        S0q    = st.slider("Spot price S₀",    50.0, 200.0, 100.0, 1.0,   key="qs0",
+                           help="Current market price of the stock. The option payoff depends on where the stock is relative to the strike at expiry.")
+        Kq     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="qk",
+                           help="Pre-agreed price at which the option can be exercised. Call pays max(S−K,0); put pays max(K−S,0).")
+        rq     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05,  0.005, key="qr",  format="%.3f",
+                           help="Continuously compounded risk-free rate (e.g. 0.05 = 5% p.a.). Used to discount future payoffs to present value.")
+        sigmaq = st.slider("Volatility σ",      0.05, 0.80,  0.20,  0.01,  key="qsig",format="%.2f",
+                           help="Annual volatility — how much the stock fluctuates. S&P 500 historical σ ≈ 15–20%. Higher σ → option is worth more (more upside potential).")
+        Tq     = st.slider("Expiry T (years)",  0.1,  3.0,   1.0,  0.1,    key="qt",
+                           help="Time to option expiry in years. 0.25 = 3 months, 0.5 = 6 months, 2.0 = 2 years.")
         st.subheader("QAE Parameters")
         n_qubits = st.slider("Uncertainty qubits", 2, 5, 3,
-                             help="2ⁿ discretised price levels (3→8, 4→16, 5→32)", key="qeu_nq")
-        epsilon  = st.select_slider("Target error ε", [0.05, 0.02, 0.01, 0.005], value=0.02, key="qeu_eps")
+                             help="Number of qubits n encoding the stock price distribution. Grid has 2ⁿ discrete price levels. n=3→8 levels (fast), n=5→32 levels (slower, more accurate).",
+                             key="qeu_nq")
+        epsilon  = st.select_slider("Target error ε", [0.05, 0.02, 0.01, 0.005], value=0.02, key="qeu_eps",
+                                    help="IAE target half-width for the amplitude estimate. Each halving of ε roughly doubles oracle queries (O(1/ε) scaling). Smaller ε = more accurate but slower.")
 
     _qot = qeu_opt_type.lower()
     st.title(f"Quantum Monte Carlo: European {qeu_opt_type} via QAE")
@@ -439,6 +472,23 @@ amplitude and estimates it with **quadratic fewer queries** than classical MC.
 
     bs_ref = (black_scholes_call(S0q, Kq, rq, sigmaq, Tq) if _qot == "call"
               else black_scholes_put(S0q, Kq, rq, sigmaq, Tq))
+
+    with st.expander("How does Quantum Amplitude Estimation price options?"):
+        st.markdown("""
+    **Classical MC**: draw N random samples, average → error ∝ 1/√N (O(1/ε²) samples for precision ε)
+
+    **QAE**: encode the distribution and payoff as quantum amplitudes, then use Grover-like
+    phase kickback to amplify the signal → error ∝ 1/N_queries (O(1/ε) queries — **quadratic speedup**)
+
+    **Circuit structure:**
+    - `LogNormalDistribution(n)`: prepares Σᵢ √pᵢ |i⟩ encoding the discretised stock distribution
+    - `EuropeanCallPricingObjective`: rotates an ancilla qubit proportional to the payoff f(Sᵢ)
+    - `IterativeAmplitudeEstimation (IAE)`: estimates P(ancilla=|1⟩) = E[f(S)/f_max] using
+      repeated Grover reflections, achieving ε precision in O(1/ε) oracle calls
+
+    **Put pricing**: QAE prices the call, then applies **put-call parity** (P = C − S₀ + Ke^{-rT})
+    which is exact for European options under no-arbitrage.
+    """)
 
     col_info, col_run = st.columns([3, 1])
     with col_info:
@@ -475,10 +525,14 @@ amplitude and estimates it with **quadratic fewer queries** than classical MC.
 
         if result and result.success:
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric(f"QAE {qeu_opt_type} Price", f"${result.price:.4f}")
-            m2.metric(f"Black-Scholes ({qeu_opt_type})", f"${bs_ref:.4f}")
-            m3.metric("Oracle queries", f"{result.num_oracle_queries:,}")
-            m4.metric("95% CI", f"[${result.conf_int[0]:.3f}, ${result.conf_int[1]:.3f}]")
+            m1.metric(f"QAE {qeu_opt_type} Price", f"${result.price:.4f}",
+                      help="Price estimated via Iterative Amplitude Estimation (IAE). Uses quantum Grover iterations instead of random sampling — converges as O(1/ε) queries vs O(1/ε²) classical.")
+            m2.metric(f"Black-Scholes ({qeu_opt_type})", f"${bs_ref:.4f}",
+                      help="Closed-form Black-Scholes price used as benchmark. QAE and classical MC should converge to this value as precision increases.")
+            m3.metric("Oracle queries", f"{result.num_oracle_queries:,}",
+                      help="Total number of times the quantum circuit (oracle) was evaluated by IAE. Quantum advantage: achieves error ε in O(1/ε) queries vs O(1/ε²) for classical MC.")
+            m4.metric("95% CI", f"[${result.conf_int[0]:.3f}, ${result.conf_int[1]:.3f}]",
+                      help="IAE confidence interval for the QAE amplitude estimate, mapped back to option price via post-processing and discount factor.")
 
             error_q = abs(result.price - bs_ref)
             classical_equiv = int((1.96 / error_q) ** 2) if error_q > 1e-9 else 0
@@ -490,8 +544,10 @@ amplitude and estimates it with **quadratic fewer queries** than classical MC.
 
             if result.circuit_qubits:
                 ci1, ci2 = st.columns(2)
-                ci1.metric("Circuit qubits", result.circuit_qubits)
-                ci2.metric("Circuit depth", result.circuit_depth)
+                ci1.metric("Circuit qubits", result.circuit_qubits,
+                           help="Total qubits in the quantum circuit: n uncertainty qubits + ancilla qubit(s) for the payoff oracle.")
+                ci2.metric("Circuit depth", result.circuit_depth,
+                           help="Number of sequential gate layers in the circuit. Depth determines runtime on real quantum hardware and is a key NISQ bottleneck.")
 
             if result.circuit_diagram:
                 with st.expander("Quantum circuit (text diagram)"):
@@ -532,16 +588,23 @@ elif page == "🎯 Classical MC — American Options":
     with st.sidebar:
         st.subheader("Option Parameters")
         am_opt_type = st.radio("Option type", ["Put", "Call"], horizontal=True, key="am_ot")
-        am_S0    = st.slider("Spot S₀",           50.0, 200.0, 100.0, 1.0,   key="am_s0")
-        am_K     = st.slider("Strike K",           50.0, 200.0, 105.0, 1.0,   key="am_k")
-        am_r     = st.slider("Risk-free rate r",   0.0,  0.15,  0.05,  0.005, key="am_r", format="%.3f")
-        am_sigma = st.slider("Volatility σ",       0.05, 0.80,  0.20,  0.01,  key="am_sig", format="%.2f")
-        am_T     = st.slider("Expiry T (years)",   0.25, 3.0,   1.0,   0.25,  key="am_T")
+        am_S0    = st.slider("Spot S₀",           50.0, 200.0, 100.0, 1.0,   key="am_s0",
+                             help="Current market price of the stock. The option payoff depends on where the stock is relative to the strike at expiry.")
+        am_K     = st.slider("Strike K",           50.0, 200.0, 105.0, 1.0,   key="am_k",
+                             help="Pre-agreed price at which the option can be exercised. Call pays max(S−K,0); put pays max(K−S,0).")
+        am_r     = st.slider("Risk-free rate r",   0.0,  0.15,  0.05,  0.005, key="am_r", format="%.3f",
+                             help="Continuously compounded risk-free rate (e.g. 0.05 = 5% p.a.). Used to discount future payoffs to present value.")
+        am_sigma = st.slider("Volatility σ",       0.05, 0.80,  0.20,  0.01,  key="am_sig", format="%.2f",
+                             help="Annual volatility — how much the stock fluctuates. S&P 500 historical σ ≈ 15–20%. Higher σ → option is worth more (more upside potential).")
+        am_T     = st.slider("Expiry T (years)",   0.25, 3.0,   1.0,   0.25,  key="am_T",
+                             help="Time to option expiry in years. 0.25 = 3 months, 0.5 = 6 months, 2.0 = 2 years.")
         am_paths = st.select_slider(
-            "MC paths", options=[5_000, 10_000, 50_000, 100_000], value=10_000, key="am_paths"
+            "MC paths", options=[5_000, 10_000, 50_000, 100_000], value=10_000, key="am_paths",
+            help="Number of GBM paths for LSM. More paths → smaller standard error. 10,000 is fast; 50,000 gives tighter confidence.",
         )
         am_steps = st.select_slider(
-            "Time steps", options=[20, 50, 100, 200], value=50, key="am_steps"
+            "Time steps", options=[20, 50, 100, 200], value=50, key="am_steps",
+            help="Number of discrete exercise opportunities in the backward induction. More steps → closer to true American (continuous exercise). 50 steps is accurate for most cases.",
         )
 
     _am_ot = am_opt_type.lower()
@@ -572,26 +635,53 @@ $$\\text{{exercise value}} = {_exercise_expr} > \\hat{{C}}(S_t) = \\beta_0 + \\b
 {_call_note}Early-exercise premium = American price − European {_am_ot} price (always ≥ 0).
 """)
 
+    with st.expander("How does Least-Squares Monte Carlo (LSM) work?"):
+        st.markdown("""
+    LSM (Longstaff & Schwartz, 2001) prices American options by **working backward** through simulated paths:
+
+    1. **Simulate** N GBM paths with n_steps discrete exercise dates
+    2. **At expiry**: cashflow = max(payoff, 0) for each path
+    3. **Backward induction** (t = T−Δt down to Δt):
+       - For **in-the-money** paths, regress discounted future cashflows on basis functions [1, S, S²]
+         to estimate the **continuation value** Ĉ(S_t)
+       - Exercise if intrinsic value > Ĉ(S_t); otherwise hold
+    4. **Price** = mean of all cashflows discounted back to t=0
+
+    **Why regression?** We can't average future cashflows directly (paths branch). OLS regression
+    estimates E[continuation | S_t] from cross-sectional data across paths.
+
+    **Binomial Tree** solves the same problem exactly (no regression needed) by working on a
+    recombining lattice — but requires building the full tree in memory.
+    """)
+
     @st.cache_data
     def _run_lsm(S0, K, r, sigma, T, n_paths, n_steps, ot):
         price, se, paths, ex_step = price_american_lsm(S0, K, r, sigma, T, n_paths, n_steps, option_type=ot)
         eu_price = (black_scholes_call(S0, K, r, sigma, T) if ot == "call"
                     else black_scholes_put(S0, K, r, sigma, T))
-        return price, se, paths, ex_step, eu_price
+        binom = price_american_binomial(S0, K, r, sigma, T, n_steps=500, option_type=ot)
+        return price, se, paths, ex_step, eu_price, binom
 
-    price, se, paths, ex_step, eu_price = _run_lsm(
+    price, se, paths, ex_step, eu_price, binom_price = _run_lsm(
         am_S0, am_K, am_r, am_sigma, am_T, am_paths, am_steps, _am_ot
     )
-    premium = price - eu_price
+    premium = binom_price - eu_price  # use binomial as the "true" American price
     dt = am_T / am_steps
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric(f"American {am_opt_type} (LSM)", f"${price:.4f}")
-    m2.metric(f"European {am_opt_type} (BS)", f"${eu_price:.4f}")
-    m3.metric("Early-exercise premium", f"${premium:.4f}")
-    m4.metric("Std error", f"${se:.4f}")
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric(f"American {am_opt_type} — LSM", f"${price:.4f}",
+              help="Longstaff-Schwartz (2001) Monte Carlo price. Uses OLS regression on simulated paths to estimate the continuation value at each exercise date.")
+    m2.metric(f"American {am_opt_type} — Binomial", f"${binom_price:.4f}",
+              delta=f"${price - binom_price:+.4f} vs LSM",
+              help="Cox-Ross-Rubinstein (1979) binomial lattice with 500 steps. Exact backward induction — the definitive benchmark for American options, analogous to Black-Scholes for Europeans.")
+    m3.metric(f"European {am_opt_type} — BS", f"${eu_price:.4f}",
+              help="Black-Scholes price of the equivalent European option. American ≥ European always. The difference is the early-exercise premium.")
+    m4.metric("Early-exercise premium", f"${premium:.4f}",
+              help="Binomial Tree price − European BS price. This is the value of the right to exercise before expiry. For puts it is positive; for calls on non-dividend stocks it is zero.")
+    m5.metric("LSM std error", f"${se:.4f}",
+              help="Monte Carlo standard error of the LSM price estimate. The true American price (Binomial) should lie within roughly ±2·SE of the LSM price.")
 
-    tab1, tab2, tab3 = st.tabs(["Price Paths & Exercise", "Exercise Boundary", "Regression Detail"])
+    tab1, tab2, tab3, tab4 = st.tabs(["Price Paths & Exercise", "Exercise Boundary", "Regression Detail", "Binomial Tree"])
 
     with tab1:
         st.subheader("GBM paths coloured by exercise timing")
@@ -708,6 +798,137 @@ $$\\text{{exercise value}} = {_exercise_expr} > \\hat{{C}}(S_t) = \\beta_0 + \\b
         else:
             st.info("Too few ITM paths at this time step.")
 
+    with tab4:
+        st.subheader("Binomial Lattice (CRR)")
+        st.markdown(
+            "The **Cox-Ross-Rubinstein (CRR) binomial tree** discretises time into equal steps "
+            "of Δt = T/n. At each step the stock price either multiplies by **u = exp(σ√Δt)** "
+            "(up-move) or **d = 1/u** (down-move). The lattice recombines, so after i steps there "
+            "are only i+1 distinct nodes. Backward induction from expiry gives the option value at "
+            "each node; orange nodes are where early exercise is optimal."
+        )
+        n_vis_steps = st.slider(
+            "Tree steps to display", 5, 12, 8, key="am_vis_steps",
+            help="Number of steps shown in the lattice diagram. Fewer = easier to read. Pricing always uses 500 steps regardless.",
+        )
+        stock_tree, value_tree, exercise_tree, dt_vis, u_vis, d_vis, p_vis = binomial_tree_data(
+            am_S0, am_K, am_r, am_sigma, am_T, n_vis_steps, _am_ot
+        )
+
+        # Build edge traces (all edges in a single trace with None separators)
+        ex_list, ey_list = [], []
+        for i in range(n_vis_steps):
+            for j in range(i + 1):
+                x_parent = i * (am_T / n_vis_steps)
+                y_parent = stock_tree[i][j]
+                x_child_up = (i + 1) * (am_T / n_vis_steps)
+                y_child_up = stock_tree[i + 1][j + 1]
+                y_child_dn = stock_tree[i + 1][j]
+                ex_list += [x_parent, x_child_up, None, x_parent, x_child_up, None]
+                ey_list += [y_parent, y_child_up, None, y_parent, y_child_dn, None]
+
+        fig_bt = go.Figure()
+        fig_bt.add_trace(go.Scatter(
+            x=ex_list, y=ey_list, mode="lines",
+            line=dict(color="rgba(120,120,120,0.4)", width=1),
+            showlegend=False, hoverinfo="skip",
+        ))
+
+        # Node data collections
+        node_data = {
+            "exercise": {"x": [], "y": [], "hover": []},
+            "hold": {"x": [], "y": [], "hover": []},
+            "expiry": {"x": [], "y": [], "hover": []},
+        }
+        for i in range(n_vis_steps + 1):
+            x_node = i * (am_T / n_vis_steps)
+            for j in range(i + 1):
+                s_val = stock_tree[i][j]
+                v_val = value_tree[i][j]
+                if i == n_vis_steps:
+                    _is_put_node = _am_ot == "put"
+                    itm = (s_val < am_K) if _is_put_node else (s_val > am_K)
+                    action = "In-the-money" if itm else "Out-of-the-money"
+                    hover = (f"t={i*dt_vis:.2f}y | Step {i}<br>"
+                             f"S = ${s_val:.2f}<br>V = ${v_val:.4f}<br>Action: {action}")
+                    node_data["expiry"]["x"].append(x_node)
+                    node_data["expiry"]["y"].append(s_val)
+                    node_data["expiry"]["hover"].append(hover)
+                elif exercise_tree[i][j]:
+                    action = "Exercise"
+                    hover = (f"t={i*dt_vis:.2f}y | Step {i}<br>"
+                             f"S = ${s_val:.2f}<br>V = ${v_val:.4f}<br>Action: {action}")
+                    node_data["exercise"]["x"].append(x_node)
+                    node_data["exercise"]["y"].append(s_val)
+                    node_data["exercise"]["hover"].append(hover)
+                else:
+                    action = "Hold"
+                    hover = (f"t={i*dt_vis:.2f}y | Step {i}<br>"
+                             f"S = ${s_val:.2f}<br>V = ${v_val:.4f}<br>Action: {action}")
+                    node_data["hold"]["x"].append(x_node)
+                    node_data["hold"]["y"].append(s_val)
+                    node_data["hold"]["hover"].append(hover)
+
+        _marker = dict(size=11, line=dict(color="white", width=0.8))
+        fig_bt.add_trace(go.Scatter(
+            x=node_data["exercise"]["x"], y=node_data["exercise"]["y"],
+            mode="markers", name="Exercise early",
+            marker=dict(**_marker, color="#FF9800"),
+            hovertemplate="%{customdata}<extra></extra>",
+            customdata=node_data["exercise"]["hover"],
+        ))
+        fig_bt.add_trace(go.Scatter(
+            x=node_data["hold"]["x"], y=node_data["hold"]["y"],
+            mode="markers", name="Hold (continue)",
+            marker=dict(**_marker, color="#42A5F5"),
+            hovertemplate="%{customdata}<extra></extra>",
+            customdata=node_data["hold"]["hover"],
+        ))
+        fig_bt.add_trace(go.Scatter(
+            x=node_data["expiry"]["x"], y=node_data["expiry"]["y"],
+            mode="markers", name="At expiry",
+            marker=dict(**_marker, color="#78909C"),
+            hovertemplate="%{customdata}<extra></extra>",
+            customdata=node_data["expiry"]["hover"],
+        ))
+        fig_bt.add_hline(y=am_K, line_dash="dash", line_color="orange",
+                         annotation_text=f"Strike K={am_K}")
+
+        # Tight linear range derived from the actual tree data (log scale auto-ranges
+        # to full decades and squishes all nodes into a thin band)
+        _all_s = [stock_tree[i][j] for i in range(n_vis_steps + 1) for j in range(i + 1)]
+        _pad = (max(_all_s) - min(_all_s)) * 0.08
+        fig_bt.update_layout(
+            template="plotly_dark", height=520,
+            xaxis=dict(title="Time (years)", tickvals=[i * (am_T / n_vis_steps) for i in range(n_vis_steps + 1)],
+                       ticktext=[f"{i * (am_T / n_vis_steps):.2f}" for i in range(n_vis_steps + 1)]),
+            yaxis=dict(title="Stock price ($)", range=[min(_all_s) - _pad, max(_all_s) + _pad]),
+            legend=dict(x=0.01, y=0.99),
+            margin=dict(t=20, b=40),
+        )
+        st.plotly_chart(fig_bt, use_container_width=True)
+
+        bt_c1, bt_c2, bt_c3, bt_c4 = st.columns(4)
+        bt_c1.metric("Up factor u", f"{u_vis:.4f}",
+                     help="CRR up-move: u = exp(σ√dt). Each step the stock multiplies by u (up) or d=1/u (down).")
+        bt_c2.metric("Down factor d", f"{d_vis:.4f}",
+                     help="CRR down-move: d = 1/u. The lattice recombines since u×d = 1.")
+        bt_c3.metric("Risk-neutral p", f"{p_vis:.4f}",
+                     help="Risk-neutral up-probability: p = (e^{rdt} − d)/(u − d). Under this measure all assets earn the risk-free rate.")
+        bt_c4.metric("dt (step size)", f"{am_T/n_vis_steps:.4f}y",
+                     help="Time between exercise dates in the visualised tree.")
+
+        with st.expander("How to read this diagram"):
+            st.markdown(f"""
+- **Orange nodes** = early exercise is optimal (intrinsic value > continuation value)
+- **Blue nodes** = hold the option (continuation value ≥ intrinsic value)
+- **Grey nodes** = terminal payoff at expiry (no exercise decision needed)
+- **Edges** = possible stock price transitions (up or down) over one time step
+- **Y-axis** = stock price on a linear scale; nodes fan out as the tree grows wider
+- At each non-terminal node: V = max(intrinsic, e^{{-rΔt}}·[p·V_up + (1−p)·V_down])
+- The option price is the value at the root node (bottom-left): V[0][0] = ${value_tree[0][0]:.4f}
+""")
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # PAGE 6 — Quantum MC American Options
@@ -716,21 +937,28 @@ elif page == "⚛ Quantum MC — American Options":
     with st.sidebar:
         st.subheader("Option Parameters")
         qa_opt_type = st.radio("Option type", ["Put", "Call"], horizontal=True, key="qa_ot")
-        qa_S0    = st.slider("Spot S₀",          50.0, 200.0, 100.0, 1.0,   key="qa_s0")
-        qa_K     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="qa_k")
-        qa_r     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05,  0.005, key="qa_r", format="%.3f")
-        qa_sigma = st.slider("Volatility σ",      0.05, 0.80,  0.20,  0.01,  key="qa_sig", format="%.2f")
-        qa_T     = st.slider("Expiry T (years)",  0.25, 2.0,   1.0,   0.25,  key="qa_T")
+        qa_S0    = st.slider("Spot S₀",          50.0, 200.0, 100.0, 1.0,   key="qa_s0",
+                             help="Current market price of the stock. The option payoff depends on where the stock is relative to the strike at expiry.")
+        qa_K     = st.slider("Strike K",          50.0, 200.0, 105.0, 1.0,   key="qa_k",
+                             help="Pre-agreed price at which the option can be exercised. Call pays max(S−K,0); put pays max(K−S,0).")
+        qa_r     = st.slider("Risk-free rate r",  0.0,  0.15,  0.05,  0.005, key="qa_r", format="%.3f",
+                             help="Continuously compounded risk-free rate (e.g. 0.05 = 5% p.a.). Used to discount future payoffs to present value.")
+        qa_sigma = st.slider("Volatility σ",      0.05, 0.80,  0.20,  0.01,  key="qa_sig", format="%.2f",
+                             help="Annual volatility — how much the stock fluctuates. S&P 500 historical σ ≈ 15–20%. Higher σ → option is worth more (more upside potential).")
+        qa_T     = st.slider("Expiry T (years)",  0.25, 2.0,   1.0,   0.25,  key="qa_T",
+                             help="Time to option expiry in years. 0.25 = 3 months, 0.5 = 6 months, 2.0 = 2 years.")
         st.subheader("QAE Parameters")
         qa_nq    = st.slider("Price grid qubits n", 2, 4, 2,
-                             help="N=2ⁿ price levels. n=2→4, n=3→8, n=4→16. Larger = slower.",
+                             help="n qubits → 2ⁿ discrete price nodes on the backward-induction grid. n=2→4 nodes (fast demo), n=4→16 nodes (more accurate). Pricing uses QAE on each node at each step.",
                              key="qa_nq")
         qa_steps = st.select_slider(
             "Exercise dates (Bermuda steps)",
             options=[3, 5, 7], value=3, key="qa_steps",
+            help="Number of Bermuda exercise dates approximating continuous American exercise. More dates → closer to true American. Each date adds N QAE calls.",
         )
         qa_eps   = st.select_slider(
-            "QAE target ε (amplitude)", [0.1, 0.05, 0.02], value=0.05, key="qa_eps"
+            "QAE target ε (amplitude)", [0.1, 0.05, 0.02], value=0.05, key="qa_eps",
+            help="IAE amplitude target error per QAE call. Controls accuracy vs speed trade-off for each conditional expectation estimate.",
         )
 
     _qa_ot = qa_opt_type.lower()
@@ -768,6 +996,7 @@ $$\\hat{{C}}(s_i,t) = e^{{-r\\,\\delta t}}\\cdot \\underbrace{{\\text{{QAE}}\\!\
     n_qae_calls = N_q * qa_steps + 1
     eu_bs_ref = (black_scholes_call(qa_S0, qa_K, qa_r, qa_sigma, qa_T) if _qa_is_call
                  else black_scholes_put(qa_S0, qa_K, qa_r, qa_sigma, qa_T))
+    binom_ref = price_american_binomial(qa_S0, qa_K, qa_r, qa_sigma, qa_T, n_steps=500, option_type=_qa_ot)
     lsm_ref, _, _, _ = price_american_lsm(
         qa_S0, qa_K, qa_r, qa_sigma, qa_T, n_paths=20_000, n_steps=50, option_type=_qa_ot
     )
@@ -776,8 +1005,9 @@ $$\\hat{{C}}(s_i,t) = e^{{-r\\,\\delta t}}\\cdot \\underbrace{{\\text{{QAE}}\\!\
         f"Grid: **{N_q}** price levels  |  "
         f"**{qa_steps}** exercise dates  |  "
         f"**{n_qae_calls}** QAE calls total  |  "
-        f"European {_qa_ot} (BS): **${eu_bs_ref:.3f}**  |  "
-        f"Classical LSM reference: **${lsm_ref:.3f}**"
+        f"Binomial (500 steps): **${binom_ref:.3f}**  |  "
+        f"LSM (20k paths): **${lsm_ref:.3f}**  |  "
+        f"European {_qa_ot} (BS): **${eu_bs_ref:.3f}**"
     )
 
     if not QISKIT_AVAILABLE:
@@ -809,18 +1039,26 @@ $$\\hat{{C}}(s_i,t) = e^{{-r\\,\\delta t}}\\cdot \\underbrace{{\\text{{QAE}}\\!\
         result = st.session_state.get(cache_key)
 
         if result and result.success:
-            premium_q = result.price - eu_bs_ref
+            premium_q = binom_ref - eu_bs_ref  # early-ex premium from binomial (benchmark)
 
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric(f"QAE American {qa_opt_type}", f"${result.price:.4f}")
-            m2.metric("Classical LSM", f"${lsm_ref:.4f}")
-            m3.metric("Early-ex premium", f"${premium_q:.4f}")
-            m4.metric("Oracle queries", f"{result.num_oracle_queries:,}")
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric(f"QAE American {qa_opt_type}", f"${result.price:.4f}",
+                      help="American option price from quantum backward induction. QAE estimates E[V_{t+dt}|S_t] at each grid node — O(1/ε) queries per expectation vs O(1/ε²) classical.")
+            m2.metric("Binomial Tree (500 steps)", f"${binom_ref:.4f}",
+                      delta=f"${result.price - binom_ref:+.4f} vs QAE",
+                      help="CRR binomial benchmark (500 steps) — the ground truth. The delta shows how far QAE is from the exact answer, reflecting grid coarseness (2ⁿ nodes).")
+            m3.metric("Classical LSM", f"${lsm_ref:.4f}",
+                      help="Longstaff-Schwartz MC reference (20k paths, 50 steps). Provides a stochastic comparison alongside the exact Binomial benchmark.")
+            m4.metric("Early-ex premium", f"${premium_q:.4f}",
+                      help="Binomial Tree − European BS. Represents the value of early exercise flexibility. Positive for puts; zero for non-dividend calls.")
+            m5.metric("Oracle queries", f"{result.num_oracle_queries:,}",
+                      help="Total IAE oracle queries across all QAE calls (one per grid node per time step). Quantum advantage is O(N·steps/ε) vs classical O(N·steps/ε²).")
 
             st.success(
-                f"QAE vs LSM: **${abs(result.price - lsm_ref):.4f}** difference  |  "
+                f"QAE vs Binomial: **${abs(result.price - binom_ref):.4f}**  |  "
+                f"QAE vs LSM: **${abs(result.price - lsm_ref):.4f}**  |  "
                 f"Oracle queries: **{result.num_oracle_queries:,}**  |  "
-                f"Equivalent classical paths for same ε: ≈ **{int(result.num_oracle_queries/qa_eps):,}**"
+                f"Equivalent classical paths: ≈ **{int(result.num_oracle_queries/qa_eps):,}**"
             )
 
             if result.circuit_depth:
@@ -861,20 +1099,22 @@ $$\\hat{{C}}(s_i,t) = e^{{-r\\,\\delta t}}\\cdot \\underbrace{{\\text{{QAE}}\\!\
 
     st.subheader("Algorithm comparison")
     st.markdown(f"""
-| | Classical LSM | Quantum Backward Induction |
-|---|---|---|
-| Path / state count | N paths | N = 2ⁿ grid nodes |
-| Expectation method | OLS regression | QAE (IAE on Aer) |
-| Error ε per E[·] | O(1/√paths) | O(1/oracle_queries) |
-| Total complexity | O(N·steps/ε²) | **O(N·steps/ε)** |
-| Circuit depth | — | O(N) per node |
-| NISQ-ready? | ✓ classical | ✗ needs fault-tolerant QAE |
+| | Binomial Tree | Classical LSM | Quantum Backward Induction |
+|---|---|---|---|
+| State / path count | N+1 nodes per step | N paths | N = 2ⁿ grid nodes |
+| Expectation method | Exact (backward DP) | OLS regression | QAE (IAE on Aer) |
+| Error ε | O(1/N²) in dt | O(1/√paths) | O(1/oracle_queries) |
+| Total complexity | **O(n_steps²)** | O(N·steps/ε²) | **O(N·steps/ε)** |
+| Early-exercise | ✓ exact backward induction | ✓ regression-based | ✓ QAE-based |
+| NISQ-ready? | ✓ classical | ✓ classical | ✗ needs fault-tolerant QAE |
+| Reference price today? | ✓ yes (benchmark) | ≈ (with enough paths) | ✗ grid too coarse |
 
-**Discretisation note:** the grid has {N_q} nodes — coarser than LSM's {20_000:,} paths.
-Increase n to improve accuracy; each extra qubit doubles the grid but adds circuit depth.
+The **Binomial Tree** is the classical benchmark for American options — analogous to Black-Scholes
+for Europeans. With {500} steps it converges to within ≈ $0.01 of the true analytical price.
+LSM matches it statistically; quantum backward induction approximates it on a {N_q}-node grid.
 
-> **Reference:** Stamatopoulos et al. (2020); Woerner & Egger (2019);
-> Montanaro (2015) *"Quantum speedup of Monte Carlo methods"*.
+> **Reference:** Cox, Ross & Rubinstein (1979); Longstaff & Schwartz (2001);
+> Stamatopoulos et al. (2020); Montanaro (2015) *"Quantum speedup of Monte Carlo methods"*.
 """)
 
 
